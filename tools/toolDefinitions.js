@@ -1,18 +1,21 @@
+
 export const toolDefinitions = [
   {
     name: "weather",
     description:
       "Get the current weather information for a specific city.",
     parameters: {
-      type: "OBJECT",
+      type: "object",
       properties: {
         city: {
-          type: "STRING",
+          type: "string",
           description: "The name of the city.",
         },
       },
       required: ["city"],
+      additionalProperties: false,
     },
+    strict: true,
   },
 
   {
@@ -20,23 +23,25 @@ export const toolDefinitions = [
     description:
       "Convert an amount from one currency to another currency.",
     parameters: {
-      type: "OBJECT",
+      type: "object",
       properties: {
         amount: {
-          type: "NUMBER",
+          type: "number",
           description: "The amount of money to convert.",
         },
         from: {
-          type: "STRING",
+          type: "string",
           description: "The source currency ISO code, e.g. USD.",
         },
         to: {
-          type: "STRING",
+          type: "string",
           description: "The destination currency ISO code, e.g. INR.",
         },
       },
       required: ["amount", "from", "to"],
+      additionalProperties: false,
     },
+    strict: true,
   },
 
   {
@@ -44,16 +49,18 @@ export const toolDefinitions = [
     description:
       "Get the current cryptocurrency price in USD and INR.",
     parameters: {
-      type: "OBJECT",
+      type: "object",
       properties: {
         coin: {
-          type: "STRING",
+          type: "string",
           description:
             "The cryptocurrency ID, for example bitcoin or ethereum.",
         },
       },
       required: ["coin"],
+      additionalProperties: false,
     },
+    strict: true,
   },
 
   {
@@ -61,46 +68,51 @@ export const toolDefinitions = [
     description:
       "Find recipes based on ingredients, dish, diet, occasion, meal, or cuisine.",
     parameters: {
-      type: "OBJECT",
+      type: "object",
       properties: {
         ingredients: {
-          type: "ARRAY",
+          type: ["array", "null"],
           items: {
-            type: "STRING",
+            type: "string",
           },
           description: "Ingredients available to the user.",
         },
-
         dish: {
-          type: "STRING",
+          type: ["string", "null"],
           description: "The desired dish name.",
         },
-
         diet: {
-          type: "STRING",
+          type: ["string", "null"],
           description:
             "Dietary requirement such as vegetarian, vegan, healthy, or high protein.",
         },
-
         occasion: {
-          type: "STRING",
+          type: ["string", "null"],
           description:
             "Occasion such as Diwali, Ramadan, Christmas, etc.",
         },
-
         meal: {
-          type: "STRING",
+          type: ["string", "null"],
           description:
             "Meal type such as breakfast, lunch, or dinner.",
         },
-
         cuisine: {
-          type: "STRING",
+          type: ["string", "null"],
           description:
             "Cuisine type such as Indian, Italian, Chinese, etc.",
         },
       },
+      required: [
+        "ingredients",
+        "dish",
+        "diet",
+        "occasion",
+        "meal",
+        "cuisine",
+      ],
+      additionalProperties: false,
     },
+    strict: true,
   },
 
   {
@@ -108,16 +120,18 @@ export const toolDefinitions = [
     description:
       "Generate a professional HTML marketing email for an event or occasion.",
     parameters: {
-      type: "OBJECT",
+      type: "object",
       properties: {
         event: {
-          type: "STRING",
+          type: "string",
           description:
             "The event or occasion for which the email should be generated.",
         },
       },
       required: ["event"],
+      additionalProperties: false,
     },
+    strict: true,
   },
 
   {
@@ -125,57 +139,53 @@ export const toolDefinitions = [
     description:
       "Search the DSA knowledge base and answer questions about data structures and algorithms.",
     parameters: {
-      type: "OBJECT",
+      type: "object",
       properties: {
         question: {
-          type: "STRING",
+          type: "string",
           description:
             "The DSA question that should be answered using the knowledge base.",
         },
       },
       required: ["question"],
+      additionalProperties: false,
     },
+    strict: true,
   },
 
-{
-  name: "calculator",
-  description:
-    "Perform mathematical calculations and unit conversions. Use this tool when the user asks for arithmetic or temperature conversion. For Celsius to Fahrenheit conversion, use celsius_to_fahrenheit.",
-
-  parameters: {
-    type: "OBJECT",
-
-    properties: {
-      operation: {
-        type: "STRING",
-
-        description:
-          "The mathematical operation to perform.",
-
-        enum: [
-          "add",
-          "subtract",
-          "multiply",
-          "divide",
-          "modulo",
-          "power",
-          "celsius_to_fahrenheit",
-        ],
+  {
+    name: "calculator",
+    description:
+      "Perform mathematical calculations and unit conversions. Use this tool when the user asks for arithmetic or temperature conversion. For Celsius to Fahrenheit conversion, use celsius_to_fahrenheit.",
+    parameters: {
+      type: "object",
+      properties: {
+        operation: {
+          type: "string",
+          description:
+            "The mathematical operation to perform.",
+          enum: [
+            "add",
+            "subtract",
+            "multiply",
+            "divide",
+            "modulo",
+            "power",
+            "celsius_to_fahrenheit",
+          ],
+        },
+        a: {
+          type: "number",
+          description: "First numeric value.",
+        },
+        b: {
+          type: "number",
+          description: "Second numeric value.",
+        },
       },
-
-      a: {
-        type: "NUMBER",
-        description: "First numeric value.",
-      },
-
-      b: {
-        type: "NUMBER",
-        description: "Second numeric value.",
-      },
+      required: ["operation", "a", "b"],
+      additionalProperties: false,
     },
-
-    required: ["operation", "a", "b"],
+    strict: true,
   },
-}
-
 ];

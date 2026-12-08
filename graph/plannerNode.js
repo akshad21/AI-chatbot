@@ -1,73 +1,120 @@
-import { GoogleGenAI } from "@google/genai";
+
+import OpenAI from "openai";
 import { toolDefinitions } from "../tools/toolDefinitions";
 
-const ai = new GoogleGenAI({
-  apiKey: process.env.GEMINI_API_KEY,
+const ai = new OpenAI({
+  apiKey: process.env.OPENAI_API_KEY,
 });
 
 export async function plannerNode(state) {
   console.log("\n========== PLANNER NODE ==========");
 
-const response = await ai.models.generateContent({
-  model: "gemini-2.5-flash",
+  const response = await ai.chat.completions.create({
+    model: "gpt-4.1-mini",
 
-  contents: [
-    {
-      role: "user",
-      parts: [
-        {
-          text: `
-                Create an execution plan to solve the following user request.
+    messages: [
+      {
+        role: "system",
+        content: `
+You are an intelligent planning agent.
 
-                User request:
-                ${state.userMessage}
+Your job is to create an execution plan to solve the user's request.
 
-                Available tools:
+Available tools:
 
-                ${JSON.stringify(toolDefinitions, null, 2)}
+${JSON.stringify(toolDefinitions, null, 2)}
 
-                Create a plan using the available tools when necessary.
+Instructions:
 
-                Each step should contain:
+1. Break the user's request into logical execution steps.
 
-                - step
-                - task
-                - tool
+2. Use available tools whenever external actions or information retrieval are required.
 
-                The "tool" field must contain the name of an available tool.
-                If a step does not require a tool, use null.
+3. Each step must contain:
+   - step
+   - task
+   - tool
 
-                Return ONLY valid JSON in this format:
+4. The "tool" field must contain the exact name of an available tool.
 
-                [
-                {
-                    "step": 1,
-                    "task": "description of the task",
-                    "tool": "tool_name"
-                }
-                ]
+5. If a step does not require a tool, use null.
 
-                Do not execute any tools.
-                Do not provide the final answer.
-                Only create the execution plan.
-          `,
-        },
-      ],
+6. Arrange steps in the correct execution order.
+
+7. Identify dependencies between steps.
+
+8. Independent steps should be planned separately so they can potentially execute in parallel.
+
+9. Do not create unnecessary steps.
+
+10. Do not execute any tools.
+
+11. Do not provide the final answer.
+
+12. Return ONLY valid JSON.
+
+Expected format:
+
+[
+  {
+    "step": 1,
+    "task": "Description of the task",
+    "tool": "tool_name"
+  },
+  {
+    "step": 2,
+    "task": "Description of the task",
+    "tool": null
+  }
+]
+        `,
+      },
+
+      {
+        role: "user",
+        content: state.userMessage,
+      },
+    ],
+
+    response_format: {
+      type: "json_object",
     },
-  ],
-});
 
-  console.log("Planner raw response:", response.text);
+    temperature: 0.2,
+  });
+
+  const rawResponse = response.choices[0].message.content;
+
+  console.log("Planner raw response:", rawResponse);
 
   let plan;
 
   try {
-    const cleanedResponse = response.text
-  .replace(/```json/g, "")
-  .replace(/```/g, "")
-  .trim();
+    const parsedResponse = JSON.parse(rawResponse);
 
-    plan = JSON.parse(cleanedResponse);
+    // Support both direct array and object-wrapped array
+    plan = Array.isArray(parsedResponse)
+      ? parsedResponse
+      : parsedResponse.plan;
+
+    if (!Array.isArray(plan)) {
+      throw new Error("Planner response does not contain a valid plan array");
+    }
+
+    // Validate generated plan
+    plan.forEach((item, index) => {
+      if (
+        typeof item.step !== "number" ||
+        typeof item.task !== "string" ||
+        !(
+          item.tool === null ||
+          toolDefinitions.some((tool) => tool.name === item.tool)
+        )
+      ) {
+        throw new Error(`Invalid plan step at index ${index}`);
+      }
+    });
+
   } catch (error) {
     console.error("Planner JSON parsing failed:", error);
 
@@ -86,9 +133,9 @@ const response = await ai.models.generateContent({
     JSON.stringify(plan, null, 2)
   );
 
-return {
-  plan,
-  currentStep: 0,
-  replanCount: 0,
-};
+  return {
+    plan,
+    currentStep: 0,
+    replanCount: 0,
+  };
 }

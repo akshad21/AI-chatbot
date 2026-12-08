@@ -1,13 +1,13 @@
+
 import { executeTool } from "../tools/toolExecutor";
 
 export async function toolNode(state) {
   console.log("\n========== TOOL NODE ==========");
 
-  const pendingToolCalls = state.pendingToolCalls;
+  const pendingToolCalls = state.pendingToolCalls || [];
 
-  if (!pendingToolCalls || pendingToolCalls.length === 0) {
+  if (pendingToolCalls.length === 0) {
     console.log("No pending tool calls found.");
-
     return {};
   }
 
@@ -17,35 +17,29 @@ export async function toolNode(state) {
   );
 
   /*
-   * Keep track of which tools failed during this execution.
+   * Keep track of failed tools.
    */
   const failedToolCalls = [];
 
   /*
-   * Copy the existing retry counts so that we don't
-   * mutate the state object directly.
+   * Copy existing retry counts.
    */
   const toolRetryCounts = {
     ...(state.toolRetryCounts || {}),
   };
 
   /*
-   * Execute all pending tools concurrently.
-   *
-   * Example:
-   *
-   * weather
-   * currency
-   * crypto
-   *
-   * can all execute at the same time if the Agent
-   * requested them together.
+   * =========================================================
+   * EXECUTE ALL TOOLS CONCURRENTLY
+   * =========================================================
    */
+
   const toolResults = await Promise.all(
     pendingToolCalls.map(async (toolCall) => {
       console.log("\n--------------------------------");
-      console.log("🔧 Starting tool:", toolCall.name);
-      console.log("🔧 Arguments:", toolCall.args);
+      console.log("Starting tool:", toolCall.name);
+      console.log("Tool ID:", toolCall.id);
+      console.log("Arguments:", toolCall.args);
 
       try {
         const result = await executeTool(
@@ -53,77 +47,59 @@ export async function toolNode(state) {
           toolCall.args || {}
         );
 
-        console.log("✅ Tool completed:", toolCall.name);
-
         console.log(
-          "🔧 Tool result:",
+          "Tool result:",
           JSON.stringify(result, null, 2)
         );
 
         /*
-         * IMPORTANT:
-         *
-         * Your toolExecutor returns an object containing
-         * `error` when the underlying API fails.
-         *
-         * Example:
-         *
-         * {
-         *   error: "Request failed with status code 401"
-         * }
-         *
-         * Therefore we explicitly detect that here.
+         * Check whether the tool returned an error.
          */
         if (result?.error) {
           console.log(
-            "❌ Tool returned an error:",
+            "Tool returned an error:",
             toolCall.name
           );
 
-          /*
-           * Increment retry count for this specific tool.
-           */
           toolRetryCounts[toolCall.name] =
             (toolRetryCounts[toolCall.name] || 0) + 1;
 
-          const failedCall = {
+          return {
+            id: toolCall.id,
             name: toolCall.name,
             args: toolCall.args || {},
             result,
             retryCount: toolRetryCounts[toolCall.name],
+            failed: true,
           };
-
-          failedToolCalls.push(failedCall);
-
-          return failedCall;
         }
 
         /*
-         * Tool succeeded.
+         * Tool execution successful.
          */
+        console.log("Tool completed:", toolCall.name);
+
         return {
+          id: toolCall.id,
           name: toolCall.name,
           args: toolCall.args || {},
           result,
           retryCount:
             toolRetryCounts[toolCall.name] || 0,
+          failed: false,
         };
+
       } catch (error) {
-        /*
-         * This catches errors thrown directly by executeTool.
-         */
         console.error(
-          `❌ Tool ${toolCall.name} failed:`,
+          `Tool ${toolCall.name} failed:`,
           error
         );
 
-        /*
-         * Increment retry count.
-         */
         toolRetryCounts[toolCall.name] =
           (toolRetryCounts[toolCall.name] || 0) + 1;
 
-        const failedCall = {
+        return {
+          id: toolCall.id,
           name: toolCall.name,
           args: toolCall.args || {},
           result: {
@@ -132,14 +108,25 @@ export async function toolNode(state) {
               "Tool execution failed",
           },
           retryCount: toolRetryCounts[toolCall.name],
+          failed: true,
         };
-
-        failedToolCalls.push(failedCall);
-
-        return failedCall;
       }
     })
   );
+
+  /*
+   * =========================================================
+   * COLLECT FAILED TOOL CALLS
+   * =========================================================
+   */
+
+  const failedResults = toolResults.filter(
+    (toolResult) => toolResult.failed
+  );
+
+  failedToolCalls.push(...failedResults);
+
+  const lastToolFailed = failedToolCalls.length > 0;
 
   console.log("\n========== TOOL EXECUTION COMPLETE ==========");
 
@@ -159,28 +146,11 @@ export async function toolNode(state) {
   );
 
   /*
-   * Determine whether at least one tool failed.
-   */
-  const lastToolFailed = failedToolCalls.length > 0;
-
-  console.log("Last tool execution failed:", lastToolFailed);
-
-  /*
    * =========================================================
-   * IMPORTANT CURRENT STEP LOGIC
+   * CURRENT STEP LOGIC
    * =========================================================
-   *
-   * If a tool failed:
-   *
-   *     DO NOT advance currentStep.
-   *
-   * This means the failed plan step remains incomplete
-   * and the replanner can retry it.
-   *
-   * If all tools succeeded:
-   *
-   *     Advance currentStep.
    */
+
   let nextCurrentStep = state.currentStep;
 
   if (!lastToolFailed) {
@@ -188,15 +158,67 @@ export async function toolNode(state) {
       state.currentStep + pendingToolCalls.length;
 
     console.log(
-      "✅ All tools succeeded. Advancing currentStep to:",
+      "All tools succeeded. Advancing currentStep to:",
       nextCurrentStep
     );
   } else {
     console.log(
-      "⚠️ Tool failure detected. currentStep remains:",
+      "Tool failure detected. currentStep remains:",
       state.currentStep
     );
   }
+
+  /*
+   * =========================================================
+   * OPENAI TOOL RESPONSE MESSAGES
+   * =========================================================
+   *
+   * Gemini format:
+   *
+   * {
+   *   role: "user",
+   *   parts: [
+   *     {
+   *       functionResponse: {
+   *         name: "searchProducts",
+   *         response: {}
+   *       }
+   *     }
+   *   ]
+   * }
+   *
+   * OpenAI format:
+   *
+   * {
+   *   role: "tool",
+   *   tool_call_id: "call_123",
+   *   content: "{}"
+   * }
+   *
+   */
+
+  const toolMessages = toolResults.map((toolResult) => {
+    if (!toolResult.id) {
+      throw new Error(
+        `Missing OpenAI tool_call_id for tool: ${toolResult.name}`
+      );
+    }
+
+    return {
+      role: "tool",
+
+      tool_call_id: toolResult.id,
+
+      content: JSON.stringify(
+        toolResult.result ?? null
+      ),
+    };
+  });
+
+  console.log(
+    "OpenAI tool messages:",
+    JSON.stringify(toolMessages, null, 2)
+  );
 
   /*
    * =========================================================
@@ -206,56 +228,38 @@ export async function toolNode(state) {
 
   return {
     /*
-     * Store all tool results.
+     * Store execution results.
      */
     toolResults,
 
     /*
-     * Store only failed tool calls separately.
+     * Store failed calls.
      */
     failedToolCalls,
 
     /*
-     * Easy boolean for Reflection/Replanner.
+     * Failure status.
      */
     lastToolFailed,
 
     /*
-     * Store retry counts per tool.
-     *
-     * Example:
-     *
-     * {
-     *   weather: 2
-     * }
+     * Retry counts.
      */
     toolRetryCounts,
 
     /*
-     * No tool calls are waiting anymore.
+     * Clear pending calls.
      */
     pendingToolCalls: [],
 
     /*
-     * IMPORTANT:
-     *
-     * Failed tools don't advance the plan.
+     * Update current plan step.
      */
     currentStep: nextCurrentStep,
 
     /*
-     * Add the tool responses to Gemini's conversation.
+     * Append OpenAI-compatible tool messages.
      */
-    messages: toolResults.map((toolResult) => ({
-      role: "user",
-      parts: [
-        {
-          functionResponse: {
-            name: toolResult.name,
-            response: toolResult.result,
-          },
-        },
-      ],
-    })),
+    messages: toolMessages,
   };
 }

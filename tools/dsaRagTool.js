@@ -1,13 +1,12 @@
-// tools/dsaRagTool.js
 
-import { GoogleGenerativeAIEmbeddings } from "@langchain/google-genai";
+import { OpenAIEmbeddings } from "@langchain/openai";
+import OpenAI from "openai";
 import { Pinecone } from "@pinecone-database/pinecone";
-import { GoogleGenAI } from "@google/genai";
 
 import { getCache, setCache } from "@/utils/cache";
 
-const ai = new GoogleGenAI({
-  apiKey: process.env.GEMINI_API_KEY,
+const ai = new OpenAI({
+  apiKey: process.env.OPENAI_API_KEY,
 });
 
 export async function dsaRagTool({ question }) {
@@ -15,14 +14,18 @@ export async function dsaRagTool({ question }) {
     throw new Error("DSA question is required");
   }
 
+  console.log("\n========== DSA RAG TOOL ==========");
+
+  console.log("User question:", question);
+
   // -----------------------------------------
   // 1. Generate cache key
   // -----------------------------------------
 
-  const cacheKey = question
+  const cacheKey = `openai-v1:${question
     .trim()
     .toLowerCase()
-    .replace(/\s+/g, " ");
+    .replace(/\s+/g, " ")}`;
 
   // -----------------------------------------
   // 2. Check cache
@@ -31,6 +34,8 @@ export async function dsaRagTool({ question }) {
   const cachedAnswer = getCache(cacheKey);
 
   if (cachedAnswer) {
+    console.log("Returning cached DSA answer.");
+
     return {
       source: "cache",
       answer: cachedAnswer,
@@ -38,18 +43,23 @@ export async function dsaRagTool({ question }) {
   }
 
   // -----------------------------------------
-  // 3. Generate embedding
+  // 3. Generate OpenAI embedding
   // -----------------------------------------
 
-  const embeddings = new GoogleGenerativeAIEmbeddings({
-    apiKey: process.env.GEMINI_API_KEY,
-    model: "gemini-embedding-001",
+  const embeddings = new OpenAIEmbeddings({
+    apiKey: process.env.OPENAI_API_KEY,
+    model: "text-embedding-3-small",
   });
 
   const queryVector = await embeddings.embedQuery(question);
 
+  console.log(
+    "OpenAI embedding generated. Dimensions:",
+    queryVector.length
+  );
+
   // -----------------------------------------
-  // 4. Pinecone
+  // 4. Connect to Pinecone
   // -----------------------------------------
 
   const pinecone = new Pinecone({
@@ -60,73 +70,95 @@ export async function dsaRagTool({ question }) {
     process.env.PINECONE_INDEX_NAME
   );
 
+  // -----------------------------------------
+  // 5. Search relevant documents
+  // -----------------------------------------
+
   const searchResults = await pineconeIndex.query({
     topK: 4,
     vector: queryVector,
     includeMetadata: true,
   });
 
+  console.log(
+    "Pinecone matches:",
+    searchResults.matches?.length || 0
+  );
+
   // -----------------------------------------
-  // 5. Build context
+  // 6. Build context
   // -----------------------------------------
 
   const context = searchResults.matches
-    ?.map(
-      (match) =>
-        match?.metadata?.text || ""
-    )
+    ?.map((match) => match?.metadata?.text || "")
     .filter(Boolean)
     .join("\n\n---\n\n");
 
   // -----------------------------------------
-  // 6. Generate answer
+  // 7. Generate answer using OpenAI
   // -----------------------------------------
 
-  const response = await ai.models.generateContent({
-    model: "gemini-2.5-flash",
+  const response = await ai.chat.completions.create({
+    model: "gpt-4.1-mini",
 
-    contents: [
+    messages: [
       {
-        role: "user",
-        parts: [
-          {
-            text: question,
-          },
-        ],
-      },
-    ],
+        role: "system",
 
-    config: {
-      systemInstruction: `
-You are a Data Structure and Algorithm Expert.
+        content: `
+You are a Data Structures and Algorithms Expert.
 
 You will be given:
 
-1. A user question
-2. Relevant information retrieved from a knowledge base
+1. A user question.
+2. Relevant information retrieved from a Pinecone knowledge base.
 
-Answer the question ONLY using the provided context.
+Your responsibilities:
 
-If the answer is not available in the context, say:
+- Answer using ONLY the provided context.
+- Do not invent information.
+- Explain concepts clearly and educationally.
+- Use examples when the context supports them.
+- Keep answers structured and easy to understand.
+- If the answer is unavailable in the context, respond exactly:
 
 "I could not find the answer in the provided document."
 
-Keep the answer clear, concise and educational.
-
-Context:
+Retrieved Context:
 
 ${context || "No relevant context found."}
-`,
-    },
+        `,
+      },
+
+      {
+        role: "user",
+        content: question,
+      },
+    ],
+
+    temperature: 0.2,
   });
 
-  const answer = response.text;
+  const answer =
+    response.choices[0]?.message?.content || "";
+
+  if (!answer) {
+    throw new Error(
+      "OpenAI failed to generate a DSA answer."
+    );
+  }
+
+  console.log("DSA answer generated successfully.");
 
   // -----------------------------------------
-  // 7. Save to cache
+  // 8. Save answer to cache
   // -----------------------------------------
 
   setCache(cacheKey, answer);
+
+  // -----------------------------------------
+  // 9. Return result
+  // -----------------------------------------
 
   return {
     source: "pinecone",

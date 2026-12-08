@@ -1,8 +1,9 @@
-import { GoogleGenAI } from "@google/genai";
+
+import OpenAI from "openai";
 import { toolDefinitions } from "../tools/toolDefinitions";
 
-const ai = new GoogleGenAI({
-  apiKey: process.env.GEMINI_API_KEY,
+const ai = new OpenAI({
+  apiKey: process.env.OPENAI_API_KEY,
 });
 
 export async function agentNode(state) {
@@ -14,7 +15,7 @@ export async function agentNode(state) {
     ? [
         {
           role: "user",
-          parts: [{ text: state.userMessage }],
+          content: state.userMessage,
         },
       ]
     : state.messages;
@@ -22,11 +23,7 @@ export async function agentNode(state) {
   const iteration = state.iteration + 1;
 
   console.log("Agent iteration:", iteration);
-
-  console.log(
-    "Current step:",
-    state.currentStep
-  );
+  console.log("Current step:", state.currentStep);
 
   console.log(
     "Current plan:",
@@ -38,8 +35,10 @@ export async function agentNode(state) {
     JSON.stringify(state.toolResults, null, 2)
   );
 
-
-  const currentPlanStep =state.currentStep < state.plan.length ? state.plan[state.currentStep] : null;
+  const currentPlanStep =
+    state.currentStep < state.plan.length
+      ? state.plan[state.currentStep]
+      : null;
 
   console.log(
     "Current plan step:",
@@ -49,23 +48,32 @@ export async function agentNode(state) {
   const remainingPlanSteps = state.plan.slice(state.currentStep);
 
   console.log(
-  "Remaining plan steps:",
-  JSON.stringify(remainingPlanSteps, null, 2)
-);
+    "Remaining plan steps:",
+    JSON.stringify(remainingPlanSteps, null, 2)
+  );
 
-    if (state.currentStep >= state.plan.length) {
-  console.log("✅ All plan steps completed.");
-  console.log("Generating final answer...");
-}
+  if (state.currentStep >= state.plan.length) {
+    console.log("All plan steps completed.");
+    console.log("Generating final answer...");
+  }
 
+  // Convert existing tool definitions into OpenAI format
+  const openAITools = toolDefinitions.map((tool) => ({
+    type: "function",
+    function: {
+      name: tool.name,
+      description: tool.description,
+      parameters: tool.parameters,
+    },
+  }));
 
-const response = await ai.models.generateContent({
-  model: "gemini-2.5-flash",
-  contents: messages,
+  const response = await ai.chat.completions.create({
+    model: "gpt-4.1-mini",
 
-  config: {
-    systemInstruction: `
-
+    messages: [
+      {
+        role: "system",
+        content: `
 You are an intelligent task-solving agent.
 
 Your job is to fully complete the user's request.
@@ -104,121 +112,106 @@ Rules:
 
 2. Examine all remaining plan steps, not only the current plan step.
 
-3. Focus on the current plan step when that step is dependent on previous results.
+3. Focus on the current plan step when that step depends on previous results.
 
 4. Use previous tool results when a later step depends on them.
 
 5. Do not repeat a step that has already been successfully completed.
 
-6. If there are remaining plan steps, perform the required tool call(s).
+6. If remaining plan steps exist, perform the required tool calls.
 
-7. If multiple remaining plan steps are independent of each other, request all required tools in the same response.
+7. If multiple remaining steps are independent, request all required tools in the same response.
 
-8. Independent steps are steps where the execution of one tool does not require the result of another tool.
+8. If a later step depends on an earlier result, execute sequentially.
 
-9. If a later step depends on the result of an earlier step, execute those steps sequentially.
+9. Do not stop after requesting only the first tool when multiple independent tools are required.
 
-10. When multiple independent tools are required, do not stop after requesting only the first tool. Request all independent tools together.
+10. When currentStep is equal to or greater than the number of plan steps, all planned work is complete.
 
-11. If currentStep is equal to or greater than the number of plan steps, all planned work is complete.
+11. When all planned work is complete, DO NOT call another tool.
 
-12. When all planned work is complete, DO NOT call another tool.
+12. Instead, provide the final answer using the available tool results.
 
-13. Instead, provide the final answer to the user using the tool results.
+13. Include all relevant results from completed steps.
 
-14. Include all relevant results from the completed steps.
+14. Never invent information.
 
-15. Do not invent any information.
+15. If previous reflection says the task is incomplete, use missingSteps to determine what remains.
 
-16. If a previous reflection says the task is incomplete, use the missingSteps information to determine what needs to be done.
+16. Do not ignore reflection results.
 
-17. Do not ignore the reflection result.
+17. Perform any additional work required by reflection.
 
-18. If additional work is required based on the reflection, perform the necessary tool call(s).
+18. Consider all remaining plan steps and their dependencies when deciding which tools to call.
 
-19. When deciding which tools to call, consider all remaining plan steps and their dependencies.
+19. Only request multiple tools together when they are independent.
 
-20. Only request multiple tools together when they are independent and can be executed without the result of another tool.
+20. If all planned work is complete, return a clear final response.
+        `,
+      },
 
-    `,
+      ...messages,
+    ],
 
-    tools: [{ functionDeclarations: toolDefinitions }],
-  },
-});
+    tools: openAITools,
+
+    // Allow multiple independent tool calls
+    tool_choice: "auto",
+
+    parallel_tool_calls: true,
+
+    temperature: 0.2,
+  });
 
   console.log(
-    "Gemini response:",
+    "OpenAI response:",
     JSON.stringify(response, null, 2)
   );
 
-  const candidate = response.candidates?.[0];
+  const assistantMessage = response.choices[0].message;
 
-  const parts = candidate?.content?.parts || [];
+  const functionCalls = assistantMessage.tool_calls || [];
 
-    const functionCallParts = parts.filter(
-    (part) => part.functionCall
-    );
-
-    if (functionCallParts.length === 0) {
+  // No tool calls: return final response
+  if (functionCalls.length === 0) {
     return {
-        messages: [
-        ...(isFirstIteration
-            ? [
-                {
-                role: "user",
-                parts: [{ text: state.userMessage }],
-                },
-            ]
-            : []),
-        {
-            role: "model",
-            parts,
-        },
-        ],
-        iteration,
-        finalAnswer: response.text,
-        nextAction: "end",
+      messages: [
+        ...messages,
+        assistantMessage,
+      ],
+
+      iteration,
+
+      finalAnswer: assistantMessage.content || "",
+
+      nextAction: "end",
     };
-    }
+  }
 
-    const functionCalls = functionCallParts.map(
-    (part) => part.functionCall
-    );
-
-    console.log(
+  console.log(
     "Agent requested tool calls:",
     JSON.stringify(functionCalls, null, 2)
-    );
+  );
 
+  // Extract tool calls
+  const newToolCalls = functionCalls.map((toolCall) => ({
+    id: toolCall.id,
+    name: toolCall.function.name,
+    args: JSON.parse(toolCall.function.arguments || "{}"),
+  }));
 
-const newToolCalls = functionCalls.map((functionCall) => ({
-  name: functionCall.name,
-  args: functionCall.args || {},
-}));
+  return {
+    messages: [
+      ...messages,
+      assistantMessage,
+    ],
 
-return {
-  messages: [
-    ...(isFirstIteration
-      ? [
-          {
-            role: "user",
-            parts: [{ text: state.userMessage }],
-          },
-        ]
-      : []),
+    toolCalls: newToolCalls,
 
-    {
-      role: "model",
-      parts,
-    },
-  ],
+    pendingToolCalls: newToolCalls,
 
-  toolCalls: newToolCalls,
+    iteration,
 
-  pendingToolCalls: newToolCalls,
-
-  iteration,
-
-  nextAction: "tool",
-};
+    nextAction: "tool",
+  };
 }

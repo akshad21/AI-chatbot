@@ -1,8 +1,9 @@
-import { GoogleGenAI } from "@google/genai";
+
+import OpenAI from "openai";
 import { toolDefinitions } from "../tools/toolDefinitions";
 
-const ai = new GoogleGenAI({
-  apiKey: process.env.GEMINI_API_KEY,
+const ai = new OpenAI({
+  apiKey: process.env.OPENAI_API_KEY,
 });
 
 const MAX_REPLANS = 3;
@@ -32,10 +33,8 @@ export async function replannerNode(state) {
   // 1. CHECK MAX REPLANS
   // =========================================================
 
-  if (state.replanCount >= MAX_REPLANS) {
-    console.log(
-      "❌ Maximum replanning attempts reached."
-    );
+  if ((state.replanCount || 0) >= MAX_REPLANS) {
+    console.log("Maximum replanning attempts reached.");
 
     return {
       finalAnswer:
@@ -48,31 +47,26 @@ export async function replannerNode(state) {
   // 2. GET FAILED TOOLS
   // =========================================================
 
-  const failedToolCalls =
-    state.failedToolCalls || [];
+  const failedToolCalls = state.failedToolCalls || [];
 
-  const toolRetryCounts =
-    state.toolRetryCounts || {};
+  const toolRetryCounts = state.toolRetryCounts || {};
 
   /*
    * Find tools that are still allowed to retry.
    */
 
-  const retryableToolCalls =
-    failedToolCalls.filter((toolCall) => {
+  const retryableToolCalls = failedToolCalls.filter(
+    (toolCall) => {
       const retryCount =
         toolRetryCounts[toolCall.name] || 0;
 
       return retryCount < MAX_TOOL_RETRIES;
-    });
+    }
+  );
 
   console.log(
     "Retryable tools:",
-    JSON.stringify(
-      retryableToolCalls,
-      null,
-      2
-    )
+    JSON.stringify(retryableToolCalls, null, 2)
   );
 
   // =========================================================
@@ -80,16 +74,11 @@ export async function replannerNode(state) {
   // =========================================================
 
   if (retryableToolCalls.length > 0) {
-    console.log(
-      "🔄 Failed tool can be retried."
-    );
+    console.log("Failed tool can be retried.");
 
     /*
-     * We don't need Gemini to invent a retry plan.
-     *
-     * We already KNOW exactly which operation failed.
-     *
-     * So we explicitly create a retry step.
+     * Create retry steps directly.
+     * No LLM call is required here.
      */
 
     const retryPlan = retryableToolCalls.map(
@@ -103,25 +92,17 @@ export async function replannerNode(state) {
     );
 
     /*
-     * After retrying the failed tools, preserve the
-     * remaining original work.
+     * Preserve remaining original work.
      */
 
-    const remainingPlan =
-      state.plan
-        .slice(state.currentStep)
-        .filter((step) => {
-          /*
-           * Don't duplicate the same failed tool step.
-           *
-           * The retryPlan already contains it.
-           */
-
-          return !retryableToolCalls.some(
-            (failedTool) =>
-              step.tool === failedTool.name
-          );
-        });
+    const remainingPlan = state.plan
+      .slice(state.currentStep)
+      .filter((step) => {
+        return !retryableToolCalls.some(
+          (failedTool) =>
+            step.tool === failedTool.name
+        );
+      });
 
     const newPlan = [
       ...retryPlan,
@@ -132,49 +113,22 @@ export async function replannerNode(state) {
     }));
 
     console.log(
-      "🔄 Retry plan:",
-      JSON.stringify(
-        newPlan,
-        null,
-        2
-      )
+      "Retry plan:",
+      JSON.stringify(newPlan, null, 2)
     );
 
     return {
       plan: newPlan,
 
-      /*
-       * Start from the retry step.
-       */
       currentStep: 0,
 
-      /*
-       * Clear the previous reflection because
-       * we are starting another execution cycle.
-       */
       reflection: null,
 
-      /*
-       * Increase replan count.
-       */
       replanCount:
-        state.replanCount + 1,
+        (state.replanCount || 0) + 1,
 
-      /*
-       * Tell the graph to continue.
-       */
       replanAction: "continue",
 
-      /*
-       * IMPORTANT:
-       *
-       * The previous failed tool call remains in
-       * toolResults for debugging/history.
-       *
-       * But we clear failedToolCalls so that after
-       * the retry succeeds, Reflection doesn't
-       * continue thinking the OLD failure is active.
-       */
       failedToolCalls: [],
 
       lastToolFailed: false,
@@ -185,53 +139,34 @@ export async function replannerNode(state) {
   // 4. NO RETRY AVAILABLE
   // =========================================================
 
-  console.log(
-    "⚠️ No retryable tools found."
-  );
+  console.log("No retryable tools found.");
 
-  /*
-   * At this point either:
-   *
-   * 1. The failed tool reached MAX_TOOL_RETRIES
-   *
-   * OR
-   *
-   * 2. Reflection identified missing work that
-   *    requires a completely new plan.
-   */
-
-  const reflection =
-    state.reflection || {};
+  const reflection = state.reflection || {};
 
   const hasMissingSteps =
-    Array.isArray(
-      reflection.missingSteps
-    ) &&
+    Array.isArray(reflection.missingSteps) &&
     reflection.missingSteps.length > 0;
 
   // =========================================================
-  // 5. IF THERE ARE MISSING STEPS, ASK GEMINI TO REPLAN
+  // 5. IF THERE ARE MISSING STEPS, ASK OPENAI TO REPLAN
   // =========================================================
 
   if (hasMissingSteps) {
     console.log(
-      "🧠 Missing steps detected. Asking Gemini to create a new plan."
+      "Missing steps detected. Asking OpenAI to create a new plan."
     );
 
     const nextReplanCount =
-      state.replanCount + 1;
+      (state.replanCount || 0) + 1;
 
-    const response =
-      await ai.models.generateContent({
-        model: "gemini-2.5-flash",
+    const response = await ai.chat.completions.create({
+      model: "gpt-4.1-mini",
 
-        contents: [
-          {
-            role: "user",
+      messages: [
+        {
+          role: "system",
 
-            parts: [
-              {
-                text: `
+          content: `
 You are a replanning agent.
 
 The original execution plan was not sufficient to
@@ -249,11 +184,7 @@ ${state.userMessage}
 ORIGINAL PLAN
 ==================================================
 
-${JSON.stringify(
-  state.plan,
-  null,
-  2
-)}
+${JSON.stringify(state.plan, null, 2)}
 
 ==================================================
 CURRENT STEP
@@ -265,31 +196,19 @@ ${state.currentStep}
 REFLECTION
 ==================================================
 
-${JSON.stringify(
-  state.reflection,
-  null,
-  2
-)}
+${JSON.stringify(state.reflection, null, 2)}
 
 ==================================================
 PREVIOUS TOOL RESULTS
 ==================================================
 
-${JSON.stringify(
-  state.toolResults,
-  null,
-  2
-)}
+${JSON.stringify(state.toolResults, null, 2)}
 
 ==================================================
 AVAILABLE TOOLS
 ==================================================
 
-${JSON.stringify(
-  toolDefinitions,
-  null,
-  2
-)}
+${JSON.stringify(toolDefinitions, null, 2)}
 
 ==================================================
 RULES
@@ -302,8 +221,7 @@ RULES
 3. Include every missing step required to
    complete the user's original request.
 
-4. Use an available tool whenever a tool is
-   required.
+4. Use an available tool whenever a tool is required.
 
 5. Do not execute tools.
 
@@ -317,45 +235,89 @@ Each step must contain:
 - task
 - tool
 
+The tool field must contain the exact name
+of an available tool or null.
+
 If a step does not require a tool, use null.
 
-Return:
+Return an object in this format:
 
-[
-  {
-    "step": 1,
-    "task": "description",
-    "tool": "tool_name"
-  }
-]
-`,
-              },
-            ],
-          },
-        ],
-      });
+{
+  "plan": [
+    {
+      "step": 1,
+      "task": "description",
+      "tool": "tool_name"
+    }
+  ]
+}
+          `,
+        },
+
+        {
+          role: "user",
+
+          content:
+            "Create an updated execution plan based on the missing steps.",
+        },
+      ],
+
+      response_format: {
+        type: "json_object",
+      },
+
+      temperature: 0.2,
+    });
+
+    const rawResponse =
+      response.choices[0].message.content;
 
     console.log(
       "Replanner raw response:",
-      response.text
+      rawResponse
     );
 
     let newPlan;
 
     try {
-      const cleanedResponse =
-        response.text
-          .replace(/```json/g, "")
-          .replace(/```/g, "")
-          .trim();
+      const parsedResponse = JSON.parse(rawResponse);
 
-      newPlan =
-        JSON.parse(
-          cleanedResponse
+      newPlan = Array.isArray(parsedResponse)
+        ? parsedResponse
+        : parsedResponse.plan;
+
+      if (!Array.isArray(newPlan)) {
+        throw new Error(
+          "Replanner response does not contain a valid plan array."
         );
+      }
+
+      // Validate tool names and plan structure
+      newPlan.forEach((step, index) => {
+        if (
+          typeof step.step !== "number" ||
+          typeof step.task !== "string" ||
+          !(
+            step.tool === null ||
+            toolDefinitions.some(
+              (tool) => tool.name === step.tool
+            )
+          )
+        ) {
+          throw new Error(
+            `Invalid replanner step at index ${index}`
+          );
+        }
+      });
+
+      newPlan = newPlan.map((step, index) => ({
+        ...step,
+        step: index + 1,
+      }));
+
     } catch (error) {
       console.error(
-        "❌ Replanner JSON parsing failed:",
+        "Replanner JSON parsing failed:",
         error
       );
 
@@ -363,8 +325,7 @@ Return:
         errors: [
           {
             node: "replanner",
-            message:
-              "Replanner returned invalid JSON",
+            message: "Replanner returned invalid JSON",
           },
         ],
 
@@ -377,11 +338,7 @@ Return:
 
     console.log(
       "New execution plan:",
-      JSON.stringify(
-        newPlan,
-        null,
-        2
-      )
+      JSON.stringify(newPlan, null, 2)
     );
 
     return {
@@ -405,16 +362,14 @@ Return:
   // 6. RETRY LIMIT REACHED
   // =========================================================
 
-  console.log(
-    "❌ Tool retry limit reached."
-  );
+  console.log("Tool retry limit reached.");
 
-  const failedToolNames =
-    Object.keys(toolRetryCounts).filter(
-      (toolName) =>
-        toolRetryCounts[toolName] >=
-        MAX_TOOL_RETRIES
-    );
+  const failedToolNames = Object.keys(
+    toolRetryCounts
+  ).filter(
+    (toolName) =>
+      toolRetryCounts[toolName] >= MAX_TOOL_RETRIES
+  );
 
   return {
     finalAnswer:

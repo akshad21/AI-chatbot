@@ -1,7 +1,8 @@
-import { GoogleGenAI } from "@google/genai";
 
-const ai = new GoogleGenAI({
-  apiKey: process.env.GEMINI_API_KEY,
+import OpenAI from "openai";
+
+const ai = new OpenAI({
+  apiKey: process.env.OPENAI_API_KEY,
 });
 
 export async function reflectionNode(state) {
@@ -41,20 +42,18 @@ export async function reflectionNode(state) {
 
   /*
    * =========================================================
-   * ASK GEMINI TO REFLECT
+   * ASK OPENAI TO REFLECT
    * =========================================================
    */
 
-  const response = await ai.models.generateContent({
-    model: "gemini-2.5-flash",
+  const response = await ai.chat.completions.create({
+    model: "gpt-4.1-mini",
 
-    contents: [
+    messages: [
       {
-        role: "user",
+        role: "system",
 
-        parts: [
-          {
-            text: `
+        content: `
 You are a reflection agent in an autonomous AI system.
 
 Your job is to determine whether the user's request has been
@@ -196,36 +195,43 @@ Do not include markdown.
 Do not include code fences.
 Do not provide a natural-language answer to the user.
 Return JSON only.
-            `,
-          },
-        ],
+        `,
+      },
+
+      {
+        role: "user",
+        content: "Evaluate the current execution state and determine task completion.",
       },
     ],
+
+    response_format: {
+      type: "json_object",
+    },
+
+    temperature: 0.1,
   });
+
+  const rawResponse = response.choices[0].message.content;
 
   console.log(
     "Reflection raw response:",
-    response.text
+    rawResponse
   );
 
   /*
    * =========================================================
-   * PARSE GEMINI RESPONSE
+   * PARSE OPENAI RESPONSE
    * =========================================================
    */
 
   let reflection;
 
   try {
-    const cleanedResponse = response.text
-      .replace(/```json/g, "")
-      .replace(/```/g, "")
-      .trim();
+    reflection = JSON.parse(rawResponse);
 
-    reflection = JSON.parse(cleanedResponse);
   } catch (error) {
     console.error(
-      "❌ Reflection JSON parsing failed:",
+      "Reflection JSON parsing failed:",
       error
     );
 
@@ -237,10 +243,6 @@ Return JSON only.
         },
       ],
 
-      /*
-       * If reflection itself fails, don't claim that
-       * the task is complete.
-       */
       reflection: {
         complete: false,
         reason:
@@ -282,14 +284,11 @@ Return JSON only.
    * SAFETY CHECK
    * =========================================================
    *
-   * Even if Gemini accidentally says:
+   * Even if OpenAI accidentally says:
    *
    * complete=true
    *
-   * while a tool has failed, we override it.
-   *
-   * This prevents a failed API from being treated as
-   * successful completion.
+   * while a tool has failed, override it.
    */
 
   if (
@@ -297,7 +296,7 @@ Return JSON only.
     failedToolCalls.length > 0
   ) {
     console.log(
-      "⚠️ Failed tool detected. Reflection cannot mark task as complete."
+      "Failed tool detected. Reflection cannot mark task as complete."
     );
 
     normalizedReflection.complete = false;
@@ -313,9 +312,10 @@ Return JSON only.
     }
 
     /*
-     * If Gemini didn't provide retryTools,
-     * construct them directly from the failed calls.
+     * Construct retryTools if OpenAI
+     * didn't provide them.
      */
+
     if (
       normalizedReflection.retryTools.length === 0
     ) {
